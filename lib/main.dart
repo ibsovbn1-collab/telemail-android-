@@ -70,6 +70,8 @@ class MailService {
   final _imapClient = ImapClient(isLogEnabled: false);
   final _controller = StreamController<List<ChatMessage>>.broadcast();
   final List<ChatMessage> _messages = [];
+  Timer? _pollTimer;
+  bool _fetching = false;
 
   Stream<List<ChatMessage>> get messagesStream => _controller.stream;
 
@@ -85,31 +87,38 @@ class MailService {
     await _imapClient.login(personalEmail, personalAppPassword);
     await _imapClient.selectInbox();
     await _fetchRecent();
-    _imapClient.eventBus.on<ImapLoadEvent>().listen((_) => _fetchRecent());
-    await _imapClient.startPolling(const Duration(seconds: 15));
+    _pollTimer = Timer.periodic(const Duration(seconds: 8), (_) => _fetchRecent());
   }
 
   Future<void> _fetchRecent() async {
-    final res = await _imapClient.fetchRecentMessages(messageCount: 30, criteria: 'BODY.PEEK[]');
-    final loaded = <ChatMessage>[];
-    for (final msg in res.messages) {
-      if (msg.getHeaderValue('X-TeleMail-Group') != groupEmail) continue;
-      final body = msg.decodeTextPlainPart() ?? '';
-      try {
-        final plain = await _crypto.decryptText(body, groupEmail, groupSecret);
-        final sender = msg.fromEmail ?? 'Unknown';
-        loaded.add(ChatMessage(
-          sender: sender,
-          text: plain,
-          time: msg.decodeDate() ?? DateTime.now(),
-          isMe: sender.toLowerCase() == personalEmail.toLowerCase(),
-        ));
-      } catch (_) {}
+    if (_fetching) return;
+    _fetching = true;
+    try {
+      final res = await _imapClient.fetchRecentMessages(messageCount: 30, criteria: 'BODY.PEEK[]');
+      final loaded = <ChatMessage>[];
+      for (final msg in res.messages) {
+        if (msg.getHeaderValue('X-TeleMail-Group') != groupEmail) continue;
+        final body = msg.decodeTextPlainPart() ?? '';
+        try {
+          final plain = await _crypto.decryptText(body, groupEmail, groupSecret);
+          final sender = msg.fromEmail ?? 'Unknown';
+          loaded.add(ChatMessage(
+            sender: sender,
+            text: plain,
+            time: msg.decodeDate() ?? DateTime.now(),
+            isMe: sender.toLowerCase() == personalEmail.toLowerCase(),
+          ));
+        } catch (_) {}
+      }
+      _messages
+        ..clear()
+        ..addAll(loaded);
+      if (!_controller.isClosed) {
+        _controller.add(List.unmodifiable(_messages));
+      }
+    } finally {
+      _fetching = false;
     }
-    _messages
-      ..clear()
-      ..addAll(loaded);
-    _controller.add(List.unmodifiable(_messages));
   }
 
   Future<void> sendMessage(String text) async {
@@ -130,11 +139,13 @@ class MailService {
     await smtp.sendMessage(builder.buildMimeMessage());
     await smtp.quit();
     _messages.add(ChatMessage(sender: personalEmail, text: text, time: DateTime.now(), isMe: true));
-    _controller.add(List.unmodifiable(_messages));
+    if (!_controller.isClosed) {
+      _controller.add(List.unmodifiable(_messages));
+    }
   }
 
   Future<void> dispose() async {
-    await _imapClient.stopPolling();
+    _pollTimer?.cancel();
     await _imapClient.logout();
     await _controller.close();
   }
