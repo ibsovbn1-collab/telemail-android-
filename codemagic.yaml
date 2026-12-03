@@ -1,0 +1,29 @@
+workflows:
+  android-apk-free:
+    name: Build TeleMail Android APK (Free Tier)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      flutter: stable
+    scripts:
+      - name: Generate Android platform files and Internet permission
+        script: |
+          if [ ! -d "android" ]; then
+            cp pubspec.yaml pubspec.yaml.bak
+            cp -r lib lib.bak
+            flutter create --platforms=android --project-name telemail_app .
+            cp pubspec.yaml.bak pubspec.yaml
+            rm -rf lib && mv lib.bak lib
+            rm -f pubspec.yaml.bak
+          fi
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
+            sed -i.bak 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' "$MANIFEST"
+            rm -f "${MANIFEST}.bak"
+          fi
+      - name: Install dependencies
+        script: flutter pub get
+      - name: Build release APK
+        script: flutter build apk --release
+    artifacts:
+      - build/app/outputs/flutter-apk/app-release.apk
